@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Word Game Editor Tools",
+	"Description": "Editor-only helpers exposed to Python: build UMG widget trees and Blueprint graphs, render widgets to PNG.",
+	"Category": "Editor",
+	"CreatedBy": "The_word_game",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "WordGameTools",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		}
+	]
+}

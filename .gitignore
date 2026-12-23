@@ -1,0 +1,34 @@
+# Unreal: everything the editor can rebuild
+Binaries/
+!Plugins/WordGameTools/Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+Builds/
+*.pdb
+*.sln
+.vs/
+.vsconfig
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Settings that only make sense on one computer
+.mcp.json
+.codex/
+.gemini/
+.claude/
+
+# Commercial font of an early version: its licence does not allow sharing the file. The game does not use it.
+Content/words/DFMingStd-W5.uasset
+Content/words/DFMingStd-W5_Font.uasset
+
+# Large and reproducible: python Tools/audio/synth.py music
+SourceArt/Audio/bgm_*.wav
+
+# Copies of the finished art that already live in SourceArt
+Tools/collab/outbox/art/
+Tools/collab/outbox/art2/
+Tools/collab/outbox/*.png
