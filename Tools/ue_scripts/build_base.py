@@ -265,12 +265,15 @@ def build_find_near(bp):
     g.link(g.get("FoundWidget", (1700, -250)), "FoundWidget", r, "Found")
 
 
-def build_camera(bp):
-    """Speed 0 = jump straight to the player."""
+def build_camera(bp, glide=None):
+    """Speed 0 = jump straight to the player. glide = name of the offset at which the player is drawn while sliding."""
     g = add_func(bp, "UpdateCamera", inputs=[("Dt", "float"), ("Speed", "float")])
     e = g.entry()
     brk = g.call(KML, "BreakVector2D", (200, 300))
-    g.link(player_pos(g, (0, 300)), "ReturnValue", brk, "InVec")
+    at = (player_pos(g, (0, 300)), "ReturnValue")
+    if glide:
+        at = (op(g, "Add_Vector2DVector2D", at, (g.get(glide, (0, 420)), glide), (100, 380)), "ReturnValue")
+    g.link(at[0], at[1], brk, "InVec")
     outs = []
     for axis, view, world, y in [("X", "ViewW", "WorldW", 300), ("Y", "ViewH", "WorldH", 700)]:
         half = op(g, "Multiply_DoubleDouble", (g.get(view, (200, y + 120)), view), None, (400, y + 120), B=0.5)

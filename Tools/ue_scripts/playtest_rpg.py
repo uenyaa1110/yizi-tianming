@@ -197,3 +197,49 @@ def route(n):
     if r:
         d["walkthrough"] = r
     return d
+
+
+def test_teaching(R):
+    """Level 1 as a newcomer plays it: pick, combine, fill, touch a lamp."""
+    d = world(1); l = fresh(1); skip(l)
+    where = lambda ch: next(rc(r, c) for r, row in enumerate(d["rows"]) for c, x in enumerate(row) if x in d["pickups"] and d["pickups"][x]["char"] == ch)
+    go(l, where("日")); space(l); R("撿到" in fb(l) or "採到" in fb(l), "first word: " + fb(l))
+    go(l, where("月")); space(l); R("按 1" in fb(l) and "按 2" in fb(l), "second word: " + fb(l))
+    slot(l, 0); slot(l, 1); R("明" in fb(l) and "□" in fb(l), "first combination: " + fb(l))
+    slot(l, bag(l).index("明")); go(l, xy(prop(l, "Blank_0"))); space(l); R(str(prop(l, "Blank_0").get_text()) == "明", "filled: " + fb(l))
+    seen, tried = set(), 0
+    for w in [w for w in prop(l, "Lamps") if w.is_visible()]:
+        if path(l, xy(w), True) is None:
+            continue
+        go(l, xy(w), True); tried += 1
+        l.call_method("ShowFeedback", ("", "")); space(l); seen.add(fb(l))
+    R(tried > 0 and "" not in seen, "%d lamps answer: %s" % (tried, " / ".join(seen)))
+    d = world(2); l = fresh(2); skip(l); g = xy(prop(l, "Door"))
+    prop(l, "Tok_Player").slot.set_position(unreal.Vector2D(g[0] + 80, g[1])); space(l); R("站到" in fb(l), "beside the goal lamp: " + fb(l))
+
+
+def test_tag(R):
+    """The tag over the player repeats the word that the player covers."""
+    tag = lambda l: str(prop(l, "T_Tip_Space").get_text())
+
+    def at(l, w):
+        prop(l, "Tok_Player").slot.set_position(w.slot.get_position()); l.call_method("UpdatePrompt")
+        return prop(l, "Tip_Space").is_visible(), tag(l)
+    l = fresh(3); skip(l)
+    for i in range(len(prop(l, "L_Blank").get_all_children())):
+        w = prop(l, "Blank_%d" % i); v, t = at(l, w); R(v and "「%s」" % w.get_text() in t, "level 3 sentence %d: %s" % (i, t))
+    n = next(iter(cells(l, "L_Pickup") | cells(l, "L_Source"))); prop(l, "Tok_Player").slot.set_position(unreal.Vector2D(*n)); l.call_method("UpdatePrompt")
+    R(tag(l) == "空白鍵", "beside a word: " + tag(l))
+    l.call_method("ShowHint"); p = prop(l, "DialogPanel").slot; R(p.get_position().y + p.get_size().y <= 834, "the hint box ends above the slots")
+    skip(l)
+
+
+def test_click(R):
+    """Clicks turn the pages of a talk one by one and do nothing else."""
+    l = fresh(1); n = 0
+    while talking(l) and n < 20:
+        l.call_method("ClickOn"); n += 1
+    R(n == len(world(1)["prologue"]), "one click per page (%d)" % n)
+    p = me(l); l.call_method("ClickOn"); R(not talking(l) and me(l) == p, "a click without a talk does nothing")
+    l.call_method("ShowHint"); R(talking(l), "hint opens"); l.call_method("ClickOn"); R(not talking(l), "a click closes the hint")
+    l.call_method("OpenPause"); l.call_method("ClickOn"); R(one("PauseStage") is not None, "a click behind the pause window changes nothing"); click(one("PauseStage"), "Btn_Resume")

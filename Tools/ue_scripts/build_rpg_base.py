@@ -3,6 +3,9 @@ Shares the small graph helpers and some functions with build_base. The child WBP
 
 Panels: Block/Fill solid, Hazard hurts, Push stones, Monster, Pickup (once), Source (endless pickup), Npc, Stele (save), Blank.
 Solid and hazard cells are looked up through CellMap/HazardMap (cell key -> widget) because the map has ~1000 cells."""
+import json
+import os
+import re
 import unreal
 from wg_lib import *
 import build_base as B
@@ -178,6 +181,17 @@ def build():
         V(n, "int", d)
     V("StuckTime", "float", "0.0"); V("AnswerWait", "float", "120.0", True); V("OldPos", "vector2d"); V("StepPrefix", "string")
     V("AnswerText", TBT); V("AnswerButton", "/Script/UMG.Button")
+    # walking: held keys, one remembered tap, and the offset at which a step is still being drawn
+    V("HeldDirs", "array:vector2d")
+    for n in ["Queue", "StepDir", "StepFrom", "Glide", "MarkAt"]:
+        V(n, "vector2d")
+    V("bQueued", "bool", "false"); V("bBumped", "bool", "false"); V("bExpectKeys", "bool", "false", True)
+    V("PressTime", "float", "0.0"); V("LastKeyTime", "float", "0.0", True)
+    V("FirstRepeat", "float", "0.18", True); V("GlideSpeed", "float", "760.0", True)
+    for n in ["Shoved", "PlayerGlow", "PlayerMark", "HandBox"]:
+        V(n, W)
+    V("GlowPanel", P); V("Lamps", "array:" + W); V("LampOn", "array:float"); V("HandText", TBT)
+    V("LampLines", "array:string", "", True); V("PromptText", TBT)
     V("OldWord", "string"); V("ChaseSign", "float", "1.0"); V("PlayTime", "float", "0.0")
     compile_save(bp)
 
@@ -196,12 +210,12 @@ def build():
     g.link(e, "Msg", st, "InText")
     sx = g.me("Sfx", (600, 0)); g.link(e, "Snd", sx, "Name")
     g.chain(e, st, sx)
-    steps = [B.build_find_near, B.build_camera, B.build_add_to_inventory, B.build_clear_selection, f_lookup, None,
+    steps = [B.build_find_near, lambda b: B.build_camera(b, "Glide"), f_forget, B.build_add_to_inventory, B.build_clear_selection, f_lookup, None,
              f_monster_blocked, f_hearts, f_refresh_bag, f_dialog, f_blank_active, f_finish, f_mark_step, f_find_step, f_count, f_moods, None, f_commit, f_enough, None,
              f_try_push, f_region, f_prompt, f_snapshot, None, f_hurt_respawn, None,
              f_danger, f_dialog_advance, f_give, f_toggle_bag, f_pause, None,
-             f_chase, f_hint, f_answer, f_answer_button, f_push_word, f_reset, f_talk, f_attack, f_fill, f_save, f_split, f_slot, None,
-             f_step_monsters, f_move, f_interact, f_init, None, B.build_key_move, f_tick, None, f_keys]
+             f_chase, f_hint, f_answer, f_answer_button, f_push_word, f_reset, f_talk, f_attack, f_fill, f_save, f_split, f_slot, f_teach, f_touch_lamp, None,
+             f_step_monsters, f_move, f_interact, f_init, None, f_walk, f_look, None, f_press, f_click, f_tick, None, f_keys]
     for s in steps:
         compile_save(bp) if s is None else s(bp)
     set_cdo(bp, "bIsFocusable", "True")
@@ -263,7 +277,7 @@ def f_refresh_bag(bp):
     b2 = branch_on(g, f, "ReturnValue", (2000, 0))
     nodes = []
     for parts, at in ((["「", ch, "」　可拆成 ", (f, "Value"), "　（按 X 拆字）"], (2300, -200)), (["「", ch, "」　不能再拆了"], (2300, 150)),
-                      (["點兩個字可以合成；點空格可以移動位置"], (2000, 500))):
+                      (["點選或用數字鍵 1-8 選兩個字可合成；點空格可移動位置"], (2000, 500))):
         t = s2t(g, cat(g, parts, (at[0] - 700, at[1] + 1000)), (at[0], at[1] + 1000)) if len(parts) > 1 else None
         n = g.call(TB, "SetText", at)
         g.link(g.get("BagInfo", (at[0] - 150, at[1] + 100)), "BagInfo", n, "self")
@@ -338,7 +352,8 @@ def f_hurt_respawn(bp):
     h = g.set("HP", (250, 0)); g.link(g.get("MaxHP", (100, 150)), "MaxHP", h, "HP")
     iv = g.set("Invul", (500, 0), Invul=2.5)
     ps = set_pos(g, g.get("Player", (550, 150)), "Player", getv(g, "SavePos", (650, 300)), (800, 0))
-    prev = (ps, "then")
+    fk = g.me("ForgetKeys", (900, -150)); zg = g.set("Glide", (1000, -150), Glide=(0.0, 0.0)); g.chain(ps, fk, zg)
+    prev = (zg, "then")
     x = 1100
     for panel, start in (("MonsterPanel", "MonsterStart"), ("PushPanel", "StoneStart")):
         lp = foreach(g, (children(g, panel, (x - 200, 250)), "ReturnValue"), (x, 0))
@@ -394,23 +409,31 @@ def f_prompt(bp):
     s0 = g.set("TmpPrompt", (250, 0), TmpPrompt=False)
     yes = g.set("TmpPrompt", (3000, -300), TmpPrompt=True)
     end = branch_on(g, g.get("TmpPrompt", (3200, 200)), "TmpPrompt", (3300, 0))
-    prev, x = (s0, "then"), 500
-    for panel, rad in (("PickupPanel", NEAR), ("SourcePanel", NEAR), ("NpcPanel", NEAR), ("StelePanel", NEAR), ("BlankPanel", HIT)):
+    word = lambda parts, at: lib_exec(g, TB, "SetText", {"self": getv(g, "PromptText", (at[0] - 150, at[1] + 120)), "InText": s2t(g, cat(g, parts, (at[0] - 500, at[1] + 300)), (at[0] - 150, at[1] + 250))}, at)
+    t0 = lib_exec(g, TB, "SetText", {"self": getv(g, "PromptText", (250, 150))}, (380, 0), InText="空白鍵")
+    g.chain(s0, t0)
+    prev, x = [(t0, "then")], 500
+    # the player's own cell first: standing on a sentence hides its word, so the tag repeats it
+    for panel, rad in (("BlankPanel", HIT), ("PickupPanel", NEAR), ("SourcePanel", NEAR), ("NpcPanel", NEAR), ("StelePanel", NEAR)):
         f = find(g, panel, pp, (x, 0), rad)
         b = branch_on(g, f, "Hit", (x + 250, 0))
-        g.link(prev[0], prev[1], f, "execute")
+        for n, pin in prev:
+            g.link(n, pin, f, "execute")
         g.chain(f, b)
+        prev = [(b, "else")]
         if panel == "BlankPanel":
             ba = g.me("BlankActive", (x + 400, -150)); g.link(f, "Found", ba, "Cell")
             b2 = branch_on(g, ba, "Active", (x + 600, -150))
-            g.chain(b, ba, b2, yes)
-            g.link(b2, "else", end, "execute")
+            c, out = g.cast(TBT, (x + 400, -700)); g.link(f, "Found", c, "Object")
+            g.chain(b, ba, b2, word(["「", (text_str(g, c, out, (x + 550, -700)), "ReturnValue"), "」　空白鍵"], (x + 900, -900)), yes)
+            prev.append((b2, "else"))
         else:
             g.link(b, "then", yes, "execute")
-        prev, x = (b, "else"), x + 500
+        x += 500
     near = dist_le(g, (pos_of(g, g.get("Door", (x, 500)), "Door", (x + 150, 550)), "ReturnValue"), pp, HIT, (x + 550, 550))
     b = branch_on(g, near, "ReturnValue", (x, 0))
-    g.link(prev[0], prev[1], b, "execute")
+    for n, pin in prev:
+        g.link(n, pin, b, "execute")
     g.link(b, "then", yes, "execute")
     g.link(b, "else", end, "execute")
     prm = g.get("Prompt", (3400, 300))
@@ -529,8 +552,9 @@ def f_pause(bp):
     no = or_(g, getv(g, "bLocked", (0, 200)), (g.call(GPS, "IsGamePaused", (0, 250)), "ReturnValue"), (200, 200))
     b = branch_on(g, no, "ReturnValue", (300, 0))
     sp = g.call(GPS, "SetGamePaused", (550, 0), bPaused=True)
+    fk = g.me("ForgetKeys", (420, 150))         # the key-up event will go to the pause window
     g.chain(e, b)
-    g.link(b, "else", sp, "execute")
+    g.link(b, "else", fk, "execute"); g.chain(fk, sp)
     open_popup(g, (sp, "then"), "/Game/WBP_PauseStage", {"InLevelClass": getv(g, "SelfClass", (700, 300)), "InLevel": (g.self_ref((700, 400)), "self"),
                                                          "InSlot": getv(g, "SaveSlot", (700, 500))}, 20, 850, 0)
 
@@ -723,7 +747,7 @@ def f_slot(bp):
     c1 = lib_exec(g, TB, "SetText", {"self": old, "InText": s2t(g, ch, (2200, 600))}, (2300, 500)); c2 = g.call(TB, "SetText", (2550, 500)); g.link(new[0], new[1], c2, "self")
     kn = lib_exec(g, KAL, "Array_Contains", {"TargetArray": getv(g, "Words", (2500, 750)), "ItemToFind": ch}, (2650, 750))
     b6 = branch_on(g, kn, "ReturnValue", (2800, 500))
-    say1 = say(g, ["合成出「", ch, "」"], (3500, 900), snd="combine")
+    say1 = say(g, ["合成了「", ch, "」"], (3500, 900), snd="combine")
     ad = lib_exec(g, KAL, "Array_Add", {"TargetArray": getv(g, "Words", (2850, 900)), "NewItem": ch}, (3000, 600))
     ln = lib_exec(g, KAL, "Array_Length", {"TargetArray": getv(g, "Words", (3000, 800))}, (3150, 800))
     md = op(g, "Percent_IntInt", (ln, "ReturnValue"), None, (3300, 800), B=4)
@@ -731,14 +755,17 @@ def f_slot(bp):
                           (op(g, "Less_IntInt", getv(g, "MaxHP", (3300, 950)), None, (3450, 1000), B=NHEART), "ReturnValue"), (3600, 800)), "ReturnValue", (3250, 600))
     u1 = g.set("MaxHP", (3500, 500)); g.link(op(g, "Add_IntInt", getv(g, "MaxHP", (3300, 1100)), None, (3450, 1100), B=1), "ReturnValue", u1, "MaxHP")
     u2 = g.set("HP", (3750, 500)); g.link(g.get("MaxHP", (3600, 650)), "MaxHP", u2, "HP")
-    say2 = say(g, ["合成出「", ch, "」——你認得的字更多了，心的上限提升！"], (4300, 900), snd="combine")
+    say2 = say(g, ["合成了「", ch, "」——你認得的字更多了，心的上限提升！"], (4300, 900), snd="combine")
     uh = g.me("UpdateHearts", (4000, 500))
     say3 = say(g, ["新字「", ch, "」寫進了字典"], (3500, 1600), snd="combine")
     bad = feedback(g, "這兩個字合不起來。", (1600, 1200), snd="fail")
     g.link(b4, "else", b5, "execute"); g.link(b5, "else", bad, "execute"); g.link(bad, "then", clr, "execute")
     g.chain(b5, c0, c1, c2, b6, say1, clr)
     g.link(b6, "else", ad, "execute"); g.chain(ad, b7, u1, u2, uh, say2, clr)
-    g.link(b7, "else", say3, "execute"); g.link(say3, "then", clr, "execute")
+    b8 = branch_on(g, and_(g, beginner(g, (3300, 1500)), (op(g, "EqualEqual_IntInt", (ln, "ReturnValue"), None, (3300, 1700), B=1), "ReturnValue"), (3500, 1600)), "ReturnValue", (3400, 1300))
+    say4 = say(g, fill_in(LINES["fill"], c=ch), (3900, 1600), snd="combine")          # the very first word: what to do with it
+    g.link(b7, "else", b8, "execute"); g.chain(b8, say4, clr)
+    g.link(b8, "else", say3, "execute"); g.link(say3, "then", clr, "execute")
     g.chain(e, bl)
     g.link(bl, "else", foc, "execute")
     g.chain(foc, b1)
@@ -761,16 +788,22 @@ def f_move(bp):
     pu = lib_exec(g, None, "TryPush", {"Stone": (fp, "Found"), "DX": (e, "DeltaX"), "DY": (e, "DeltaY")}, (2550, 100))
     b5 = branch_on(g, pu, "Moved", (2800, 100))
     sp = set_pos(g, g.get("Player", (2900, -100)), "Player", t, (3100, 0))
+    r0 = translate(g, "Shoved", None, (420, -150))          # whatever was pushed last is drawn in its cell again
     g.chain(e, b0)
-    g.link(b0, "else", ib, "execute")
-    g.chain(ib, b1)
+    g.link(b0, "else", r0, "execute")
+    g.chain(r0, ib, b1)
     g.link(b1, "else", fn, "execute"); g.chain(fn, b2); g.link(b2, "else", fs, "execute"); g.chain(fs, b2b); g.link(b2b, "else", hz, "execute")
-    g.chain(hz, b3, hu)
-    g.link(b3, "else", fp, "execute"); px = g.me("Sfx", (2950, 100), Name="push"); g.chain(fp, b4, pu, b5, px, sp)
+    g.chain(hz, b3, hu, g.me("ForgetKeys", (2300, -200)))   # never keep walking into it
+    g.link(b3, "else", fp, "execute"); px = g.me("Sfx", (2950, 100), Name="push")
     fw = find(g, "WordPanel", t, (2300, 500)); b6 = branch_on(g, fw, "Hit", (2550, 500))
+    s1 = g.set("Shoved", (2850, 250)); g.link(fp, "Found", s1, "Shoved")
+    s2 = g.set("Shoved", (3150, 600)); g.link(fw, "Found", s2, "Shoved")
+    s3 = g.set("Shoved", (2850, 800)); g.link(g.get("Player", (2700, 900)), "Player", s3, "Shoved")
+    gl = g.set("Glide", (3000, -150)); g.link(op(g, "Subtract_Vector2DVector2D", getv(g, "Glide", (2700, -250)), (mk, "ReturnValue"), (2850, -250)), "ReturnValue", gl, "Glide")
+    g.chain(fp, b4, pu, b5, s1, px, gl, sp)
     pw = lib_exec(g, None, "TryPushWord", {"Tile": (fw, "Found"), "DX": (e, "DeltaX"), "DY": (e, "DeltaY")}, (2800, 500))
     b7 = branch_on(g, pw, "Moved", (3050, 500))
-    g.link(b4, "else", fw, "execute"); g.chain(fw, b6, pw, b7, px); g.link(b6, "else", sp, "execute")
+    g.link(b4, "else", fw, "execute"); g.chain(fw, b6, pw, b7, s2, px); g.link(b6, "else", s3, "execute"); g.chain(s3, gl)
     g.chain(sp, g.me("Sfx", (3250, 0), Name="step"), g.me("CheckDanger", (3400, 0)), g.me("UpdateRegion", (3650, 0)), g.me("UpdatePrompt", (3900, 0)))
 
 
@@ -829,9 +862,9 @@ def f_interact(bp):
             else:
                 g.chain(b, ad, ba)
             if panel == "PickupPanel":
-                hd = set_vis(g, f, "Found", "Hidden", (x + 1000, 1000)); g.chain(ba, hd, ok, pr)
+                hd = set_vis(g, f, "Found", "Hidden", (x + 1000, 1000)); g.chain(ba, hd, ok, g.me("TeachCombine", (x + 1500, 1000)), pr)
             else:
-                g.chain(ba, ok, pr)
+                g.chain(ba, ok, g.me("TeachCombine", (x + 1500, 1000)), pr)
             g.link(ba, "else", full, "execute")
         prev = [(b, "else")]
         if panel == "BlankPanel":
@@ -844,18 +877,21 @@ def f_interact(bp):
     s = g.set("AfterDialog", (x + 250, 200), AfterDialog=1)
     sd = g.me("StartDialog", (x + 500, 200), Who="", Face=-1); g.link(g.get("Epilogue", (x + 300, 350)), "Epilogue", sd, "Pages")
     g.chain(b, s, sd)
+    g.link(b, "else", g.me("TouchLamp", (x + 250, 500)), "execute")
 
 
 def f_init(bp):
     g = add_func(bp, "InitLevel")
     e = g.entry()
+    s0 = g.set("Shoved", (100, -150)); g.link(g.get("Player", (0, -100)), "Player", s0, "Shoved")
+    s1 = lib_exec(g, KAL, "Array_Resize", {"TargetArray": getv(g, "LampOn", (100, -300)), "Size": (lib_exec(g, KAL, "Array_Length", {"TargetArray": getv(g, "Lamps", (0, -300))}, (100, -250)), "ReturnValue")}, (250, -150))
     s = g.set("SelectedIndex", (200, 0), SelectedIndex=-1)
     sp = g.set("SavePos", (400, 0)); g.link(player_pos(g, (100, 200)), "ReturnValue", sp, "SavePos")
     ns = lib_exec(g, KAL, "Array_Resize", {"TargetArray": getv(g, "NpcState", (400, 200))}, (650, 0))
     g.link(*step_idx(g, (lib_exec(g, KAL, "Array_Length", {"TargetArray": getv(g, "StepKey", (300, 600))}, (450, 600)), "ReturnValue"), (500, 450)), ns, "Size")
     mm = lib_exec(g, KAL, "Array_Resize", {"TargetArray": getv(g, "MonsterMode", (650, 150)),
                   "Size": (lib_exec(g, PANEL, "GetChildrenCount", {"self": getv(g, "MonsterPanel", (650, 220))}, (780, 220)), "ReturnValue")}, (800, 0))
-    g.chain(e, s, sp, ns, mm)
+    g.chain(e, s0, s1, s, sp, ns, mm)
     prev, x = (mm, "then"), 1050
     for panel, mp in (("BlockPanel", "CellMap"), ("FillPanel", "CellMap"), ("HazardPanel", "HazardMap")):
         lp = foreach(g, (children(g, panel, (x - 100, 300)), "ReturnValue"), (x, 0))
@@ -898,7 +934,8 @@ def f_init(bp):
 def f_tick(bp):
     g = add_func(bp, "LevelTick", inputs=[("Dt", "float")])
     e = g.entry()
-    cam = g.me("UpdateCamera", (250, 0), Speed=7.0); g.link(e, "Dt", cam, "Dt")
+    walk = g.me("StepHeld", (50, -200)); look = g.me("UpdateLook", (150, -200)); g.link(e, "Dt", look, "Dt")
+    cam = g.me("UpdateCamera", (250, 0), Speed=9.0); g.link(e, "Dt", cam, "Dt")
     nodes, x = [], 550
     for var, widget, scale in (("Invul", None, 0), ("FlashTime", "Flash", 0.7), ("BannerTime", "Banner", 1.0)):
         sub = op(g, "Subtract_DoubleDouble", getv(g, var, (x - 200, 200)), (e, "Dt"), (x - 50, 200))
@@ -918,7 +955,7 @@ def f_tick(bp):
     pt = g.set("PlayTime", (x, -200)); g.link(op(g, "Add_DoubleDouble", getv(g, "PlayTime", (x - 300, 300)), (e, "Dt"), (x - 150, 300)), "ReturnValue", pt, "PlayTime")
     su = g.set("StuckTime", (x + 200, -400)); g.link(op(g, "Add_DoubleDouble", getv(g, "StuckTime", (x, -500)), (e, "Dt"), (x + 100, -500)), "ReturnValue", su, "StuckTime")
     ua = g.me("UpdateAnswerButton", (x + 450, -400))
-    g.chain(e, cam, *nodes, bp0, b)
+    g.chain(e, walk, look, cam, *nodes, bp0, b)
     g.link(bp0, "else", pt, "execute")
     g.chain(pt, su, ua, b)
     g.link(b, "else", st, "execute")
@@ -933,25 +970,46 @@ def f_keys(bp):
     key = g.call(KIL, "GetKey", (150, 300)); g.link(e, "InKeyEvent", key, "Input")
     g.link(g.call(WBL, "Handled", (2000, 300)), "ReturnValue", r, "ReturnValue")
     mv = lambda x, y: dict(DeltaX=float(x), DeltaY=float(y))
-    rows = [(("W", "Up"), "KeyMove", mv(0, -80)), (("S", "Down"), "KeyMove", mv(0, 80)), (("A", "Left"), "KeyMove", mv(-80, 0)),
-            (("D", "Right"), "KeyMove", mv(80, 0)), (("SpaceBar",), "TryInteract", {}), (("B", "Tab"), "ToggleBag", {}),
+    walk = [(("W", "Up"), mv(0, -80)), (("S", "Down"), mv(0, 80)), (("A", "Left"), mv(-80, 0)), (("D", "Right"), mv(80, 0))]
+    rows = [(k, "PressDir", a) for k, a in walk]
+    rows += [(("SpaceBar", "Enter"), "TryInteract", {}), (("B", "Tab"), "ToggleBag", {}),
             (("X",), "SplitSelected", {}), (("H",), "ShowHint", {}), (("T",), "ShowAnswer", {}), (("R",), "ResetStones", {}), (("P", "Escape"), "OpenPause", {})]
     for i, k in enumerate(["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"]):
         rows.append(((k, "NumPad" + k), "OnSlotClicked", dict(Index=i)))
-    prev, y = (e, "then"), 0
-    for names, fn, args in rows:
-        b = branch_on(g, key_is(g, key, names, y), "ReturnValue", (900, y))
-        n = g.me(fn, (1200, y), **args)
-        g.link(prev[0], prev[1], b, "execute"); g.link(b, "then", n, "execute"); g.link(n, "then", r, "execute")
-        prev, y = (b, "else"), y + 350
-    g.link(prev[0], prev[1], r, "execute")
-    if not L.add_function_override(bp, "OnMouseButtonDown"):
-        raise RuntimeError("OnMouseButtonDown override failed")
-    g = G(bp, "OnMouseButtonDown")
+    lk = g.set("LastKeyTime", (200, -200)); g.link(g.call(KSL, "GetGameTimeInSeconds", (0, -100)), "ReturnValue", lk, "LastKeyTime")
+    rp = g.call(KIL, "InputEvent_IsRepeat", (300, 150)); g.link(e, "InKeyEvent", rp, "Input")
+    b0 = branch_on(g, rp, "ReturnValue", (600, -200))       # a held key counts once: walking on is done by StepHeld
+    g.chain(e, lk, g.set("bExpectKeys", (400, -200), bExpectKeys=True), b0)
+    g.link(b0, "then", r, "execute")
+
+    def table(g, key, rows, prev, r):
+        y = 0
+        for names, fn, args in rows:
+            b = branch_on(g, key_is(g, key, names, y), "ReturnValue", (900, y))
+            n = g.me(fn, (1200, y), **args)
+            g.link(prev[0], prev[1], b, "execute"); g.link(b, "then", n, "execute"); g.link(n, "then", r, "execute")
+            prev, y = (b, "else"), y + 350
+        g.link(prev[0], prev[1], r, "execute")
+    table(g, key, rows, (b0, "else"), r)
+    if not L.add_function_override(bp, "OnKeyUp"):
+        raise RuntimeError("OnKeyUp override failed")
+    g = G(bp, "OnKeyUp")
     e, r = g.entry(), g.result()
-    foc = g.call(WIDGET, "SetKeyboardFocus", (300, 0))
-    g.link(g.call(WBL, "Handled", (300, 250)), "ReturnValue", r, "ReturnValue")
-    g.chain(e, foc, r)
+    key = g.call(KIL, "GetKey", (150, 300)); g.link(e, "InKeyEvent", key, "Input")
+    g.link(g.call(WBL, "Handled", (2000, 300)), "ReturnValue", r, "ReturnValue")
+    ex = g.set("bExpectKeys", (400, -200), bExpectKeys=False)
+    g.chain(e, ex)
+    table(g, key, [(k, "ReleaseDir", a) for k, a in walk], (ex, "then"), r)
+    for name in ("OnMouseButtonDown", "OnMouseButtonDoubleClick"):      # the second of two quick clicks arrives as a double click
+        if not L.add_function_override(bp, name):
+            raise RuntimeError(name + " override failed")
+        g = G(bp, name)
+        e, r = g.entry(), g.result()
+        foc = g.call(WIDGET, "SetKeyboardFocus", (300, 0))
+        g.link(g.call(WBL, "Handled", (300, 250)), "ReturnValue", r, "ReturnValue")
+        bt = g.call(KIL, "PointerEvent_GetEffectingButton", (300, 400)); g.link(e, "InMouseEvent" if name.endswith("Click") else "MouseEvent", bt, "Input")
+        left = branch_on(g, key_is(g, bt, ("LeftMouseButton",), 450), "ReturnValue", (550, 0))
+        g.chain(e, foc, left, g.me("ClickOn", (800, 0)), r); g.link(left, "else", r, "execute")
 
 
 # ---------------------------------------------------------------- v5: changeable sentences, hints, stone reset, level flow
@@ -1059,7 +1117,7 @@ def f_reset(bp):
     vs = set_vis(g, lp, "Array Element", "HitTestInvisible", (1200, 0))
     b1 = branch_on(g, dist_le(g, st, (player_pos(g, (1000, 600)), "ReturnValue"), HIT, (1400, 450)), "ReturnValue", (1500, 0))
     mv = set_pos(g, g.get("Player", (1600, 250)), "Player", getv(g, "SavePos", (1600, 350)), (1800, 0))
-    fb = feedback(g, "推動過的東西都回到了原位。", (900, -300), snd="push")
+    fb = feedback(g, "推動過的東西都已歸位。", (900, -300), snd="push")
     g.chain(e, b0)
     g.link(b0, "else", lp, "Exec"); g.link(lp, "LoopBody", sp, "execute")
     g.chain(sp, vs, b1, mv)
@@ -1239,8 +1297,8 @@ def f_answer_button(bp):
         parts.append((s, "ReturnValue"))
     pad = lib_exec(g, KSTR, "LeftPad", {"SourceString": parts[1]}, (950, 600), ChCount=2)
     zero = g.call(KSTR, "Replace", (1050, 600), From=" ", To="0"); g.link(pad, "ReturnValue", zero, "SourceString")
-    txt = s2t(g, cat(g, ["解答　", parts[0], ":", (zero, "ReturnValue")], (1150, 500)), (1700, 500))
-    t1 = lib_exec(g, TB, "SetText", {"self": getv(g, "AnswerText", (400, -150))}, (650, -200), InText="看解答　T")
+    txt = s2t(g, cat(g, ["T 解答 ", parts[0], ":", (zero, "ReturnValue")], (1150, 500)), (1700, 500))
+    t1 = lib_exec(g, TB, "SetText", {"self": getv(g, "AnswerText", (400, -150))}, (650, -200), InText="T 看解答")
     c1 = lib_exec(g, BTN, "SetBackgroundColor", {"self": getv(g, "AnswerButton", (700, -100))}, (950, -200), InBackgroundColor=(0.75, 0.45, 0.06, 1.0))
     k1 = lib_exec(g, TB, "SetColorAndOpacity", {"self": getv(g, "AnswerText", (1000, -100))}, (1250, -200), InColorAndOpacity=slate_color((0.01, 0.008, 0.005, 1)))
     t2 = lib_exec(g, TB, "SetText", {"self": getv(g, "AnswerText", (400, 150)), "InText": txt}, (650, 100))
@@ -1303,3 +1361,187 @@ def f_moods(bp):
     g.link(e, "then", lp, "Exec"); g.link(lp, "LoopBody", ro, "execute")
     g.chain(ro, ps, b, set_vis(g, ge, "Item", "HitTestInvisible", (1650, -100)))
     g.link(b, "else", set_vis(g, ge, "Item", "Hidden", (1650, 100)), "execute")
+
+
+# ---------------------------------------------------------------- v10: smooth walking, a player one can see, lamps, the word in hand
+FEEL = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "feel.json"), encoding="utf-8"))      # designed by Gemini (T017)
+
+
+def translate(g, var, src, at):
+    """Draw widget variable `var` at an offset from its cell (None = exactly in its cell)."""
+    n = g.call(WIDGET, "SetRenderTranslation", at)
+    g.link(g.get(var, (at[0] - 150, at[1] + 120)), var, n, "self")
+    if src:
+        g.link(src[0], src[1], n, "Translation")
+    else:
+        g.defaults(n, {"Translation": (0.0, 0.0)})
+    return n
+
+
+def now(g, at):
+    return (g.call(KSL, "GetGameTimeInSeconds", at), "ReturnValue")
+
+
+def since(g, var, at):
+    return (op(g, "Subtract_DoubleDouble", now(g, at), getv(g, var, (at[0], at[1] + 80)), (at[0] + 200, at[1])), "ReturnValue")
+
+
+def f_forget(bp):
+    g = add_func(bp, "ForgetKeys")
+    g.chain(g.entry(), lib_exec(g, KAL, "Array_Clear", {"TargetArray": getv(g, "HeldDirs", (0, 150))}, (250, 0)), g.set("bQueued", (500, 0), bQueued=False))
+
+
+def f_walk(bp):
+    """StepHeld: one step when the last one is over. A tap made too early waits in Queue instead of getting lost."""
+    g = add_func(bp, "StepHeld")
+    e = g.entry()
+    # a held key repeats at least once a second; silence means that its key-up went to another window
+    lost = and_(g, getv(g, "bExpectKeys", (0, 300)), (op(g, "Greater_DoubleDouble", since(g, "LastKeyTime", (0, 400)), None, (350, 400), B=1.3), "ReturnValue"), (500, 300))
+    b0 = branch_on(g, lost, "ReturnValue", (200, 0))
+    b1 = branch_on(g, *busy(g, (400, 600)), (600, 0))
+    turn = and_(g, getv(g, "bQueued", (700, 550)), getv(g, "bBumped", (700, 620)), (900, 550))        # after bumping into a wall a new key need not wait
+    b2 = branch_on(g, or_(g, (op(g, "GreaterEqual_DoubleDouble", since(g, "LastMoveTime", (700, 300)), getv(g, "MoveDelay", (900, 420)), (1050, 300)), "ReturnValue"), (turn, "ReturnValue"), (1100, 400)), "ReturnValue", (850, 0))
+    b3 = branch_on(g, *getv(g, "bQueued", (1050, 150)), (1100, 0))
+    held = lambda at: (lib_exec(g, KAL, "Array_Length", {"TargetArray": getv(g, "HeldDirs", at)}, (at[0] + 150, at[1])), "ReturnValue")
+    last = lib_exec(g, KAL, "Array_LastIndex", {"TargetArray": getv(g, "HeldDirs", (1300, 700))}, (1450, 700))
+    go_on = and_(g, (op(g, "Greater_IntInt", held((1100, 400)), None, (1400, 400), B=0), "ReturnValue"),
+                 (op(g, "GreaterEqual_DoubleDouble", since(g, "PressTime", (1100, 500)), getv(g, "FirstRepeat", (1300, 600)), (1450, 500)), "ReturnValue"), (1600, 400))
+    b4 = branch_on(g, go_on, "ReturnValue", (1350, 200))
+    s1 = g.set("StepDir", (1600, -100)); g.link(g.get("Queue", (1450, -50)), "Queue", s1, "StepDir")
+    s2 = g.set("StepDir", (1600, 200)); g.link(*item(g, "HeldDirs", (last, "ReturnValue"), (1600, 700)), s2, "StepDir")
+    q = g.set("bQueued", (1900, 0), bQueued=False)
+    lm = g.set("LastMoveTime", (2150, 0)); g.link(op(g, "FMax", (op(g, "Add_DoubleDouble", getv(g, "LastMoveTime", (1700, 350)), getv(g, "MoveDelay", (1700, 420)), (1850, 350)), "ReturnValue"),
+           (op(g, "Subtract_DoubleDouble", now(g, (1700, 500)), None, (1850, 500), B=0.02), "ReturnValue"), (2000, 350)), "ReturnValue", lm, "LastMoveTime")      # an even pace at any frame rate
+    sf = g.set("StepFrom", (2400, 0)); g.link(player_pos(g, (2250, 200)), "ReturnValue", sf, "StepFrom")
+
+    def walk(src, at):
+        k = g.call(KML, "BreakVector2D", (at[0] - 200, at[1] + 200)); g.link(src[0], src[1], k, "InVec")
+        return lib_exec(g, None, "MovePlayer", {"DeltaX": (k, "X"), "DeltaY": (k, "Y")}, at)
+    m1 = walk(getv(g, "StepDir", (2350, 350)), (2650, 0))
+    # against a wall with a second key held: slide along the wall
+    bu = g.set("bBumped", (2800, -150)); g.link(op(g, "EqualEqual_Vector2DVector2D", (player_pos(g, (2700, 400)), "ReturnValue"), getv(g, "StepFrom", (2700, 550)), (2900, 450)), "ReturnValue", bu, "bBumped")
+    stuck = and_(g, getv(g, "bBumped", (2950, 400)),
+                 (op(g, "Greater_IntInt", held((2700, 650)), None, (3000, 650), B=1), "ReturnValue"), (3150, 500))
+    b5 = branch_on(g, stuck, "ReturnValue", (2950, 0))
+    first = g.call(KAL, "Array_Get", (3000, 800), Index=0); g.link(g.get("HeldDirs", (2850, 800)), "HeldDirs", first, "TargetArray")
+    m2 = walk((first, "Item"), (3300, 0))
+    g.chain(e, b0, g.me("ForgetKeys", (400, -200)))
+    g.link(b0, "else", b1, "execute"); g.link(b1, "then", g.set("bQueued", (850, -200), bQueued=False), "execute")
+    g.link(b1, "else", b2, "execute"); g.chain(b2, b3, s1, q, lm, sf, m1, bu, b5, m2)
+    g.link(b3, "else", b4, "execute"); g.chain(b4, s2, q)
+
+
+def f_press(bp):
+    for name in ("ReleaseDir", "PressDir"):
+        g = add_func(bp, name, inputs=[("DeltaX", "float"), ("DeltaY", "float")])
+        e = g.entry()
+        mk = lib_exec(g, KML, "MakeVector2D", {"X": (e, "DeltaX"), "Y": (e, "DeltaY")}, (100, 250))
+        rm = lib_exec(g, KAL, "Array_RemoveItem", {"TargetArray": getv(g, "HeldDirs", (150, 150)), "Item": (mk, "ReturnValue")}, (300, 0))
+        g.chain(e, rm)
+        if name == "PressDir":
+            ad = lib_exec(g, KAL, "Array_Add", {"TargetArray": getv(g, "HeldDirs", (450, 150)), "NewItem": (mk, "ReturnValue")}, (600, 0))
+            qu = g.set("Queue", (850, 0)); g.link(mk, "ReturnValue", qu, "Queue")
+            pt = g.set("PressTime", (1300, 0)); g.link(*now(g, (1150, 200)), pt, "PressTime")
+            g.chain(rm, ad, qu, g.set("bQueued", (1100, 0), bQueued=True), pt, g.me("StepHeld", (1550, 0)))
+
+
+def f_click(bp):
+    """A click anywhere turns the page while somebody talks; otherwise it does nothing."""
+    g = add_func(bp, "ClickOn")
+    g.chain(g.entry(), branch_on(g, *getv(g, "bDialog", (0, 150)), (250, 0)), g.me("AdvanceDialog", (500, 0)))
+
+
+def f_look(bp):
+    """Everything that is only drawn: sliding steps, the mark above the player, lamps, the word in hand."""
+    F = FEEL
+    g = add_func(bp, "UpdateLook", inputs=[("Dt", "float")])
+    e = g.entry()
+    gi = g.call(KML, "Vector2DInterpTo_Constant", (100, 200), Target=(0.0, 0.0))
+    for pin, src in (("Current", getv(g, "Glide", (0, 200))), ("DeltaTime", (e, "Dt")), ("InterpSpeed", getv(g, "GlideSpeed", (0, 350)))):
+        g.link(src[0], src[1], gi, pin)
+    s = g.set("Glide", (300, 0)); g.link(gi, "ReturnValue", s, "Glide")
+    gd = getv(g, "Glide", (400, 300))
+    pp = (player_pos(g, (600, 500)), "ReturnValue")
+    nodes = [translate(g, n, gd, (600 + 250 * i, 0)) for i, n in enumerate(("Shoved", "Player", "Prompt", "PlayerGlow"))]
+    nodes.append(set_pos(g, g.get("PlayerGlow", (1500, 200)), "PlayerGlow", (op(g, "Add_Vector2DVector2D", pp, None, (1500, 350), B=(36.0, 36.0)), "ReturnValue"), (1650, 0)))
+    nodes.append(set_pos(g, g.get("PlayerMark", (1850, 200)), "PlayerMark", (op(g, "Add_Vector2DVector2D", pp, None, (1850, 350), B=(36.0, -float(F["player"]["marker_gap"]))), "ReturnValue"), (2000, 0)))
+    t = op(g, "Multiply_DoubleDouble", now(g, (1900, 600)), None, (2050, 600), B=6.2832 / F["player"]["bob_period"])
+    si = g.call(KML, "Sin", (2200, 600)); g.link(t, "ReturnValue", si, "A")
+    mv = g.call(KML, "MakeVector2D", (2450, 600), X=0.0); g.link(op(g, "Multiply_DoubleDouble", (si, "ReturnValue"), None, (2300, 600), B=float(F["player"]["bob_px"])), "ReturnValue", mv, "Y")
+    nodes.append(translate(g, "PlayerMark", (op(g, "Add_Vector2DVector2D", (mv, "ReturnValue"), gd, (2600, 600)), "ReturnValue"), (2350, 0)))
+    so = g.call(KML, "SelectFloat", (2550, 300), A=0.0, B=1.0); g.link(g.get("TmpPrompt", (2400, 300)), "TmpPrompt", so, "bPickA")     # the "press space" tag takes its place
+    nodes.append(lib_exec(g, WIDGET, "SetRenderOpacity", {"self": getv(g, "PlayerMark", (2550, 150)), "InOpacity": (so, "ReturnValue")}, (2700, 0)))
+    g.chain(e, s, *nodes)
+    # the word in hand
+    sel = getv(g, "SelectedIndex", (2900, 300))
+    b = branch_on(g, op(g, "GreaterEqual_IntInt", sel, None, (3000, 250), B=0), "ReturnValue", (3000, 0))
+    g.chain(nodes[-1], b)
+    lp = foreach(g, getv(g, "Lamps", (4000, 200)), (4100, 0))
+    full = (text_str(g, *item(g, "Slots", sel, (3000, 500)), (3300, 500)), "ReturnValue")
+    for pin, y, op_ in (("then", -150, 1.0), ("else", 150, float(F["hand"]["empty_opacity"]))):
+        tx = lib_exec(g, TB, "SetText", {"self": getv(g, "HandText", (3300, y + 100))}, (3400, y))
+        if pin == "then":
+            g.link(*s2t(g, full, (3600, 500)), tx, "InText")
+        else:
+            g.defaults(tx, {"InText": ""})
+        ro = lib_exec(g, WIDGET, "SetRenderOpacity", {"self": getv(g, "HandBox", (3600, y + 100))}, (3700, y), InOpacity=op_)
+        g.link(b, pin, tx, "execute"); g.chain(tx, ro); g.link(ro, "then", lp, "Exec")
+    # lamps grow brighter while the player comes closer
+    lm, i, x = F["lamp"], (lp, "Array Index"), 4400
+    vis = (is_visible(g, lp, "Array Element", (x, 200)), "ReturnValue")
+    d = lib_exec(g, KML, "Distance2D", {"V1": (pos_of(g, lp, "Array Element", (x, 350)), "ReturnValue"), "V2": pp}, (x + 300, 350))
+    near = lib_exec(g, KML, "MapRangeClamped", {"Value": (d, "ReturnValue")}, (x + 500, 350), InRangeA=float(lm["near_radius"]), InRangeB=float(lm["far_radius"]), OutRangeA=1.0, OutRangeB=0.0)
+    ft = lib_exec(g, KML, "FInterpTo", {"Current": item(g, "LampOn", i, (x + 300, 600)), "Target": (near, "ReturnValue"), "DeltaTime": (e, "Dt")}, (x + 700, 450), InterpSpeed=float(lm["fade_speed"]))
+    st = lib_exec(g, KAL, "Array_Set", {"TargetArray": getv(g, "LampOn", (x, -150)), "Index": i, "Item": (ft, "ReturnValue")}, (x + 300, 0), bSizeToFit=True)
+    on = item(g, "LampOn", i, (x + 900, 600))
+    mix = lambda a, b_, at: (lib_exec(g, KML, "Lerp", {"Alpha": on}, at, A=float(a), B=float(b_)), "ReturnValue")
+    k = g.call(KML, "SelectFloat", (x + 1300, 300), B=0.0); g.link(*mix(lm["idle_opacity"], lm["near_opacity"], (x + 1100, 450)), k, "A"); g.link(vis[0], vis[1], k, "bPickA")
+    ch = lib_exec(g, PANEL, "GetChildAt", {"self": getv(g, "GlowPanel", (x + 900, 150)), "Index": i}, (x + 1050, 150))
+    ro = lib_exec(g, WIDGET, "SetRenderOpacity", {"self": (ch, "ReturnValue"), "InOpacity": (k, "ReturnValue")}, (x + 1450, 0))
+    sz = mix(1.0, lm["char_scale"], (x + 1300, 650))
+    sc = lib_exec(g, WIDGET, "SetRenderScale", {"self": (lp, "Array Element"), "Scale": (lib_exec(g, KML, "MakeVector2D", {"X": sz, "Y": sz}, (x + 1500, 650)), "ReturnValue")}, (x + 1750, 0))
+    g.link(lp, "LoopBody", st, "execute"); g.chain(st, ro, sc)
+
+
+# ---------------------------------------------------------------- v11: the first combination is explained when it is needed; lamps answer
+LINES = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "lines.json"), encoding="utf-8"))    # written by Codex (T020)
+
+
+def fill_in(text, **words):
+    """'a {x} b' -> parts for say()."""
+    return [words[p[1:-1]] if p.startswith("{") else p for p in re.split(r"(\{\w\})", text) if p]
+
+
+def beginner(g, at):
+    """Level 1 and the separate chapter are where people start."""
+    return (op(g, "LessEqual_IntInt", getv(g, "LevelNumber", at), None, (at[0] + 150, at[1]), B=1), "ReturnValue")
+
+
+def f_teach(bp):
+    """The first two words that fit together lie in slots 1 and 2 and nothing was ever combined: say which keys to press."""
+    g = add_func(bp, "TeachCombine")
+    e = g.entry()
+    n = lib_exec(g, KAL, "Array_Length", {"TargetArray": getv(g, "Words", (0, 300))}, (150, 300))
+    b0 = branch_on(g, and_(g, beginner(g, (0, 150)), (op(g, "EqualEqual_IntInt", (n, "ReturnValue"), None, (300, 300), B=0), "ReturnValue"), (450, 200)), "ReturnValue", (300, 0))
+    w = []
+    for i in (0, 1):
+        s = g.call(KAL, "Array_Get", (400, 500 + 200 * i), Index=i); g.link(g.get("Slots", (250, 500 + 200 * i)), "Slots", s, "TargetArray")
+        w.append((text_str(g, s, "Item", (600, 500 + 200 * i)), "ReturnValue"))
+    f = lib_exec(g, BML, "Map_Find", {"TargetMap": getv(g, "RecipeMap", (900, 300)), "Key": cat(g, [w[0], "+", w[1]], (900, 500))}, (1300, 300))
+    g.chain(e, b0, branch_on(g, f, "ReturnValue", (700, 0)), say(g, fill_in(LINES["combine"], a=w[0], b=w[1]), (1700, 0)))
+
+
+def f_touch_lamp(bp):
+    """Space beside a lamp: a quiet line, so nobody keeps trying to pick it up."""
+    g = add_func(bp, "TouchLamp")
+    e = g.entry()
+    at = (op(g, "Add_Vector2DVector2D", (player_pos(g, (0, 300)), "ReturnValue"), None, (150, 300), B=(36.0, 36.0)), "ReturnValue")
+    f = find(g, "GlowPanel", at, (300, 0), NEAR)
+    b = branch_on(g, f, "Hit", (600, 0))
+    ix = lib_exec(g, PANEL, "GetChildIndex", {"self": getv(g, "GlowPanel", (600, 300)), "Content": (f, "Found")}, (750, 300))
+    lamp = item(g, "Lamps", (ix, "ReturnValue"), (900, 300))
+    b1 = branch_on(g, is_visible(g, lamp[0], lamp[1], (1200, 300)), "ReturnValue", (900, 0))
+    b2 = branch_on(g, op(g, "EqualEqual_ObjectObject", lamp, getv(g, "Door", (1200, 450)), (1350, 400)), "ReturnValue", (1200, 0))
+    k = op(g, "Percent_IntInt", (ix, "ReturnValue"), (lib_exec(g, KAL, "Array_Length", {"TargetArray": getv(g, "LampLines", (900, 650))}, (1050, 650)), "ReturnValue"), (1250, 600))
+    g.chain(e, f, b, b1, b2, feedback(g, "站到「燈」上，再按空白鍵。", (1500, -150)))
+    g.link(b2, "else", say(g, [item(g, "LampLines", (k, "ReturnValue"), (1400, 600))], (1900, 100)), "execute")

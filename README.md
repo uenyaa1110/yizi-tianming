@@ -8,7 +8,7 @@
 
 ## 下載遊玩
 
-到右側的 **Releases** 下載 `Yizi-Tianming-Windows.zip`，解壓縮後執行 `The_word_game.exe`。
+到右側的 **Releases** 下載最新版的 `Yizi-Tianming-Windows-0.9.4.zip`，解壓縮後執行 `The_word_game.exe`。
 
 - 需要 64 位元的 Windows 10 或 11，支援 DirectX 11 的顯示卡。
 - 遊戲沒有數位簽章，Windows 可能會出現「已保護您的電腦」。確認檔案是從這裡下載的，再按「其他資訊」→「仍要執行」。
@@ -29,7 +29,7 @@
 | 按鍵 | 功能 |
 |---|---|
 | WASD／方向鍵 | 移動、推動石頭和木塊字 |
-| 空白鍵 | 撿字、填字、對話、存檔 |
+| 空白鍵 | 撿字、填字、對話、存檔（對話也可以用滑鼠點） |
 | 1–8／滑鼠 | 選字；依序點兩個字會合成 |
 | X | 拆字 |
 | B | 背包 |
@@ -40,7 +40,11 @@
 
 ## 開啟專案
 
-用 Unreal Engine 5.6 開啟 `The_word_game.uproject`，主地圖是 `/Game/L_Game`。
+用 Unreal Engine **5.6** 開啟 `The_word_game.uproject`，啟動關卡是 `/Game/L_Game`，按 Play 就會進入主選單。
+
+- 不需要另外安裝外掛。專案內附的 `WordGameTools` 是編輯器用的小工具，已經編譯好；如果 UE 詢問是否重新編譯，才需要 Visual Studio。
+- 各關是獨立的 Widget Blueprint：第一到五關是 `WBP_Stage1`～`WBP_Stage5`，字境旅程是 `WBP_Rpg`，共用的規則在 `WBP_RpgBase`。
+- `WBP_Game` 是最早版本的第一關，現在的遊戲沒有使用，保留作為紀錄。它原本用的商用字體不能散布，所以開啟時會改用預設字體。
 
 | 資料夾 | 內容 |
 |---|---|
@@ -55,7 +59,15 @@
 
 ## 製作
 
-由作者企劃、試玩與決定方向；程式、關卡、文字、美術與音樂由 AI 協助製作（Claude、Gemini）。
+由作者企劃、試玩與決定方向。現在版本的程式、關卡、文字、美術與音樂，大部分由 AI 製作：
+
+| AI 工具 | 用途 |
+|---|---|
+| Claude | 統籌、Blueprint 與產生關卡的程式、音效合成、測試、打包 |
+| Gemini | 關卡與劇情設計、提示文字、介面與場景美術、配樂樂譜、畫面審查 |
+| Codex（ChatGPT） | 人物頭像、文字校對、部分短句、試玩建議 |
+
+任務內容和交件紀錄保留在 `Tools/collab/`。
 
 - 中文字體：匯文正楷（TerryWang／特里王），英數字：OpenDyslexic 3（Abbie Gonzalez，SIL OFL 1.1），合併自 [DyslexicKai Mono](https://github.com/DraftingDreamer/FontDyslexicKai)。授權全文見 `SourceArt/Fonts/Huiwen/LICENSE.txt`。
 - 音樂與音效全部由程式合成，沒有使用取樣素材。

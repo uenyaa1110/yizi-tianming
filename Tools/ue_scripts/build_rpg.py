@@ -17,6 +17,7 @@ SHOWN, GONE = unreal.SlateVisibility.HIT_TEST_INVISIBLE, unreal.SlateVisibility.
 HINT, PICK, SRC, STELE, BLANKC = (0.55, 0.55, 0.6, 1), (1.0, 0.62, 0.12, 1), (0.75, 0.55, 0.2, 1), (0.2, 0.95, 0.75, 1), (1.0, 0.85, 0.1, 1)
 PAPER, INKC = (0.62, 0.47, 0.27, 1), (0.012, 0.007, 0.004, 1)      # sentences with an answer: ink on paper
 TILE = (0.09, 0.06, 0.025, 0.95)       # word tiles look like small wooden blocks
+LAMP = "燈"
 GOLD, INK = (0.80, 0.62, 0.32, 1), (0.010, 0.010, 0.014, 0.94)
 LAYERS = ["Paper", "Decor", "Blank", "Block", "Fill", "Hazard", "Source", "Pickup", "Stele", "Npc", "Push", "Word"]
 PRE = {"block": ("Block", "B"), "fill": ("Fill", "F"), "hazard": ("Hazard", "H"), "push": ("Push", "S"), "decor": ("Decor", "D"), "word": ("Word", "T")}
@@ -79,6 +80,11 @@ def picture(bp, name, parent, texture, fallback, **kw):
     return w
 
 
+def tint(w, rgba):
+    w.set_color_and_opacity(unreal.LinearColor(*rgba))
+    return w
+
+
 def slot_style(b):
     t = tex("slot")
     if not t:
@@ -135,9 +141,22 @@ def layout(bp, d):
     v.set_clipping(unreal.WidgetClipping.CLIP_TO_BOUNDS)
     v.set_visibility(SHOWN)
     place(add(bp, unreal.CanvasPanel, "WorldCanvas", "View"), pos=(0, 0), size=(W_, H_))
+    F = RB.FEEL
     for n in LAYERS:
         place(add(bp, unreal.CanvasPanel, "L_" + n, "WorldCanvas"), fill=True)
+        if n == "Paper":        # light lies on the ground, under every character
+            place(add(bp, unreal.CanvasPanel, "L_Glow", "WorldCanvas"), fill=True)
+            hs = F["player"]["halo_size"]
+            tint(picture(bp, "Img_PlayerGlow", "WorldCanvas", tex("glow"), (0, 0, 0, 0), pos=(0, 0), size=(hs, hs), align=(0.5, 0.5)), F["player"]["halo_color"])
+    lamps = []          # every character that is a lamp shines when the player comes near
     rgba = lambda c: (c[0], c[1], c[2], 1)
+
+    def ground(q):
+        """Plain walls are the most common characters: a bit darker than what one can use."""
+        c = q["color"]
+        v = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        k = min(0.26, 0.8 * v) / v if q["char"] in "牆岩" and v > 0.2 else 1
+        return (c[0] * k, c[1] * k, c[2] * k, 1)
     back = (0.004, 0.004, 0.007, 0.9)
     goal = player = None
     for r, row in enumerate(rows):
@@ -146,7 +165,9 @@ def layout(bp, d):
             if ch in d["legend"]:
                 q = d["legend"][ch]
                 layer, pre = PRE[q["layer"]]
-                (add_token if layer in ("Push", "Word") else add_cell)(*((bp, "%s_%d_%d" % (pre, r, c), "L_" + layer, q["char"], x, y) + ((rgba(q["color"]), TILE if layer == "Word" else back, SIZE) if layer in ("Push", "Word") else (SIZE, rgba(q["color"])))))
+                (add_token if layer in ("Push", "Word") else add_cell)(*((bp, "%s_%d_%d" % (pre, r, c), "L_" + layer, q["char"], x, y) + ((rgba(q["color"]), TILE if layer == "Word" else back, SIZE) if layer in ("Push", "Word") else (SIZE, ground(q)))))
+                if q["char"] == LAMP and layer == "Decor":
+                    lamps.append(("%s_%d_%d" % (pre, r, c), x, y))
             elif ch in d["pickups"]:
                 q = d["pickups"][ch]
                 inf = q.get("infinite")
@@ -181,23 +202,34 @@ def layout(bp, d):
         for i, (_h, show, _f) in enumerate(group):
             for j, q in enumerate(show):
                 add_cell(bp, "%s_%d_%d" % (tag, i, j), "L_Decor", q["char"], q["col"] * S, q["row"] * S, SIZE, rgba(q["color"])).set_visibility(GONE)
+                if q["char"] == LAMP:
+                    lamps.append(("%s_%d_%d" % (tag, i, j), q["col"] * S, q["row"] * S))
     for k, o in start_options(d):       # what the sentences say at the beginning is already true
         for r, c in o.get("hide", []):
             L.find_widget(bp, "%s_%d_%d" % (PRE[d["legend"][rows[r][c]]["layer"]][1], r, c)).set_visibility(GONE)
         for j in range(len(o.get("show", []))):
             L.find_widget(bp, "SB_%d_%d" % (k, j)).set_visibility(SHOWN)
-    add_token(bp, "Tok_Goal", "WorldCanvas", d["goal"]["char"], goal[0], goal[1], rgba(d["goal"]["color"]), back, 54)
+    add_token(bp, "Tok_Goal", "WorldCanvas", d["goal"]["char"], goal[0], goal[1], rgba(d["goal"]["color"]), (0, 0, 0, 0) if d["goal"]["char"] == LAMP else back, 54)
+    if d["goal"]["char"] == LAMP:
+        lamps.append(("Tok_Goal", goal[0], goal[1]))
+    ls = F["lamp"]["size"]
+    for i, (_n, x, y) in enumerate(lamps):
+        w = tint(picture(bp, "Glow_%d" % i, "L_Glow", tex("glow"), (0, 0, 0, 0), pos=(x + 36, y + 36), size=(ls, ls), align=(0.5, 0.5)), F["lamp"]["color"])
+        w.set_render_opacity(0.0)
     place(add(bp, unreal.CanvasPanel, "L_Monster", "WorldCanvas"), fill=True)
     for i, (ch, r, c) in enumerate(positions(d, d["monsters"])):
         add_token(bp, "M_%d" % i, "L_Monster", d["monsters"][ch]["char"], c * S, r * S, rgba(d["monsters"][ch]["color"]), back, SIZE)
     place(add(bp, unreal.CanvasPanel, "L_Mood", "WorldCanvas"), fill=True)      # one "asleep" mark per monster
     for i, (ch, r, c) in enumerate(positions(d, d["monsters"])):
         add_text(bp, "Mood_%d" % i, "L_Mood", "眠", 22, (0.35, 0.6, 1.0, 1), pos=(c * S + 44, r * S - 14)).set_visibility(GONE)
-    add_token(bp, "Tok_Player", "WorldCanvas", "我", player[0], player[1], (1, 1, 1, 1), back, 54)
-    t = add_token(bp, "Tip_Space", "WorldCanvas", "空白鍵", 0, 0, (0.02, 0.02, 0.02, 1), (1.0, 0.8, 0.25, 0.95), 18, 4)
+    add_token(bp, "Tok_Player", "WorldCanvas", "我", player[0], player[1], tuple(F["player"]["text"]), tuple(F["player"]["tile"]), 54)
+    ms = F["player"]["marker_size"]
+    picture(bp, "Img_PlayerMark", "WorldCanvas", tex("marker"), GOLD, pos=player, size=(ms, ms), align=(0.5, 1.0))
+    t = add_token(bp, "Tip_Space", "WorldCanvas", "空白鍵", 0, 0, (0.02, 0.02, 0.02, 1), (1.0, 0.8, 0.25, 0.95), 22, 4)
     place(t, align=(0.5, 1.0))
     t.set_visibility(GONE)
     hud(bp, d)
+    return [n for n, _x, _y in lamps]
 
 
 def hud(bp, d):
@@ -214,8 +246,13 @@ def hud(bp, d):
     for i in range(8):
         slot(bp, i, "Stage", (588 + 94 * i, 860))
         add_text(bp, "Txt_Num%d" % i, "Stage", str(i + 1), 14, (0.3, 0.27, 0.2, 1), pos=(632 + 94 * i, 960), align=(0.5, 0.5), justify="CENTER")
-    add_text(bp, "Txt_Keys", "Stage", "WASD 移動　　空白鍵 互動　　1-8 選字　　X 拆字　　B 背包　　H 提示　　R 歸位", 20, (0.25, 0.24, 0.24, 1), pos=(960, 1020), align=(0.5, 0.5), justify="CENTER")
-    small_button(bp, "Btn_Answer", "Stage", "解答　2:00", (1812, 905), size=(186, 60), font=24)
+    add_text(bp, "Txt_Keys", "Stage", "WASD 移動　　空白鍵 互動　　1-8 選字（連選兩字就合成）　　X 拆字　　B 背包　　H 提示　　R 歸位", 20, (0.46, 0.44, 0.40, 1), pos=(960, 1020), align=(0.5, 0.5), justify="CENTER")
+    H = RB.FEEL["hand"]         # one big slot for the word that is selected
+    place(add(bp, unreal.CanvasPanel, "HandPanel", "Stage"), pos=(H["x"], H["y"]), size=(H["size"], H["size"])).set_visibility(SHOWN)
+    picture(bp, "Img_Hand", "HandPanel", tex("hand_slot") or tex("slot"), INK, pos=(0, 0), size=(H["size"], H["size"]))
+    add_text(bp, "Txt_Hand", "HandPanel", "", H["font"], tuple(H["text"]), pos=(H["size"] / 2, H["size"] / 2), align=(0.5, 0.5), justify="CENTER")
+    add_text(bp, "Txt_HandLabel", "Stage", H["label"], H["label_font"], (0.5, 0.44, 0.33, 1), pos=(H["label_x"], H["label_y"]), align=(0.5, 0.5), justify="CENTER")
+    small_button(bp, "Btn_Answer", "Stage", "T 解答 2:00", (1812, 905), size=(186, 60), font=22)
     # region banner
     place(add(bp, unreal.CanvasPanel, "BannerPanel", "Stage"), pos=(0, 0), size=(1920, 1080)).set_visibility(SHOWN)
     add_image(bp, "Img_Banner", "BannerPanel", (0.004, 0.004, 0.006, 0.75), pos=(960, 300), size=(760, 130), align=(0.5, 0.5))
@@ -239,26 +276,28 @@ def hud(bp, d):
     place(w, size=(860, 150), auto=False)
     L.find_widget(bp, "BagPanel").set_visibility(GONE)
     # dialogue
-    place(add(bp, unreal.CanvasPanel, "DialogPanel", "Stage"), pos=(210, 800), size=(1500, 260))
-    picture(bp, "Img_DialogBG", "DialogPanel", tex("dialog_panel"), INK, pos=(0, 0), size=(1500, 260))
-    picture(bp, "Img_Portrait", "DialogPanel", tex("npc1"), (0, 0, 0, 0), pos=(30, 20), size=(220, 220))
-    add_text(bp, "Txt_DialogName", "DialogPanel", "", 28, GOLD, pos=(290, 32), align=(0, 0))
-    w = add_text(bp, "Txt_DialogText", "DialogPanel", "", 32, (0.85, 0.83, 0.78, 1), pos=(290, 86), align=(0, 0))
+    q = json.load(open(os.path.join(HERE, "data", "dialog.json"), encoding="utf-8"))        # above the slots, so the words one carries stay visible; layout by Gemini (T023)
+    place(add(bp, unreal.CanvasPanel, "DialogPanel", "Stage"), pos=(q["x"], q["y"]), size=(q["w"], q["h"]))
+    picture(bp, "Img_DialogBG", "DialogPanel", tex("dialog_panel"), INK, pos=(0, 0), size=(q["w"], q["h"]))
+    picture(bp, "Img_Portrait", "DialogPanel", tex("npc1"), (0, 0, 0, 0), pos=(q["portrait_x"], q["portrait_y"]), size=(q["portrait_size"], q["portrait_size"]))
+    add_text(bp, "Txt_DialogName", "DialogPanel", "", q["name_font"], GOLD, pos=(q["name_x"], q["name_y"]), align=(0, 0))
+    w = add_text(bp, "Txt_DialogText", "DialogPanel", "", q["text_font"], (0.85, 0.83, 0.78, 1), pos=(q["text_x"], q["text_y"]), align=(0, 0))
     w.set_editor_property("auto_wrap_text", True)
-    place(w, size=(1130, 130), auto=False)
-    add_text(bp, "Txt_DialogNext", "DialogPanel", "空白鍵 繼續", 20, (0.4, 0.36, 0.28, 1), pos=(1430, 222), align=(1, 0.5))
+    place(w, size=(q["text_w"], q["text_h"]), auto=False)
+    add_text(bp, "Txt_DialogNext", "DialogPanel", "點畫面或按空白鍵", q["next_font"], (0.4, 0.36, 0.28, 1), pos=(q["next_x"], q["next_y"]), align=(1, 0.5))
     L.find_widget(bp, "DialogPanel").set_visibility(GONE)
 
 
 # ---------------------------------------------------------------- graphs + data
-def graphs(bp, d):
+def graphs(bp, d, lamps=()):
     g = G(bp, "EventGraph")
     ev = g.event("Construct", (0, 0))
     nodes, x = [], 300
-    pairs = [("Player", "Tok_Player"), ("Door", "Tok_Goal"), ("Prompt", "Tip_Space"), ("World", "WorldCanvas"), ("Feedback", "Txt_Feedback"),
+    pairs = [("Player", "Tok_Player"), ("Door", "Tok_Goal"), ("Prompt", "Tip_Space"), ("PromptText", "T_Tip_Space"), ("World", "WorldCanvas"), ("Feedback", "Txt_Feedback"),
              ("DialogBox", "DialogPanel"), ("BagBox", "BagPanel"), ("Flash", "Img_Flash"), ("Banner", "BannerPanel"), ("RegionText", "Txt_Region"),
              ("BannerText", "Txt_Banner"), ("DialogName", "Txt_DialogName"), ("DialogText", "Txt_DialogText"), ("BagInfo", "Txt_BagInfo"),
-             ("DictText", "Txt_Dict"), ("RegionImg", "Img_Region"), ("AnswerText", "Txt_Answer"), ("AnswerButton", "Btn_Answer"), ("Portrait", "Img_Portrait")]
+             ("DictText", "Txt_Dict"), ("RegionImg", "Img_Region"), ("AnswerText", "Txt_Answer"), ("AnswerButton", "Btn_Answer"), ("Portrait", "Img_Portrait"),
+             ("PlayerGlow", "Img_PlayerGlow"), ("PlayerMark", "Img_PlayerMark"), ("HandBox", "HandPanel"), ("HandText", "Txt_Hand"), ("GlowPanel", "L_Glow")]
     pairs += [(n + "Panel", "L_" + n) for n in ["Block", "Fill", "Push", "Hazard", "Monster", "Pickup", "Source", "Npc", "Stele", "Blank", "Word", "Mood"]]
     for var, widget in pairs:
         s = g.set(var, (x, 0))
@@ -267,7 +306,7 @@ def graphs(bp, d):
         x += 250
     sl = ["Txt_Slot%d" % i for i in range(RB.NSLOT)]
     for var, names in [("Slots", sl), ("SlotButtons", ["Btn_Slot%d" % i for i in range(RB.NSLOT)]), ("TextList", sl + ["Blank_%d" % i for i in range(len(d["blanks"]))]),
-                       ("Hearts", ["Heart_%d" % i for i in range(RB.NHEART)]), ("SnapPanels", ["L_" + n for n in SNAP])]:
+                       ("Hearts", ["Heart_%d" % i for i in range(RB.NHEART)]), ("SnapPanels", ["L_" + n for n in SNAP])] + ([("Lamps", list(lamps))] if lamps else []):
         ma = g.node("/Script/BlueprintGraph.K2Node_MakeArray", (x - 50, 250))
         for _ in names[1:]:
             L.add_node_input_pin(bp, "EventGraph", ma)
@@ -450,13 +489,16 @@ def data(bp, d, num=0):
     set_cdo(bp, "StepAnswer", arr("|".join(q["answer"]) for q in tips))
     set_cdo(bp, "EffKey", arr("%d:%s" % (i, o["answer"] if d["blanks"][i].get("swap") else "*") for i, o in options(d)))
     set_cdo(bp, "SourceCap", "(" + ",".join('("%s",%d)' % kv for kv in source_caps(d, num).items()) + ")")
-    clear = d.get("clear") or dict(title=d["title"], sub="試作章節・完", button="回到主畫面")
+    set_cdo(bp, "LampLines", arr(RB.LINES["lamps"]))
+    clear = d.get("clear") or dict(title=d["title"], sub="字境旅程・完", button="返回主畫面")
     set_cdo(bp, "LevelNumber", str(num))
     if num:
         set_cdo(bp, "SaveSlot", "Stage%d" % num)
     for var, t in (("ClearTitle", clear["title"]), ("ClearSub", clear["sub"]), ("ClearButton", clear["button"]), ("MonsterMsg", "你被撞倒了，失去一顆心。")):
         set_cdo(bp, var, 'INVTEXT("%s")' % esc(t))
-    for var, v in (("WorldW", cols * S), ("WorldH", len(rows) * S)):
+    mv = RB.FEEL["move"]
+    for var, v in (("WorldW", cols * S), ("WorldH", len(rows) * S), ("MoveDelay", mv["step_seconds"]), ("FirstRepeat", mv["first_repeat_seconds"]),
+                   ("GlideSpeed", S / mv["step_seconds"] * 1.04)):      # a slide ends just before the next step starts
         set_cdo(bp, var, "%f" % v)
     name = bp.get_name()
     set_cdo(bp, "SelfClass", "/Game/%s.%s_C" % (name, name))
@@ -473,7 +515,7 @@ def build_title(d):
     mid = dict(align=(0.5, 0.5), justify="CENTER")
     add_text(bp, "Txt_RpgTitle", "Stage", d["title"], 76, (0.86, 0.80, 0.68, 1), pos=(960, 330), **mid)
     add_image(bp, "Img_Rule", "Stage", (0.38, 0.31, 0.21, 0.85), pos=(960, 410), size=(420, 1), align=(0.5, 0.5))
-    add_text(bp, "Txt_RpgSub", "Stage", "字境旅程・試作章節", 28, (0.45, 0.42, 0.36, 1), pos=(960, 455), **mid)
+    add_text(bp, "Txt_RpgSub", "Stage", "字境旅程", 28, (0.45, 0.42, 0.36, 1), pos=(960, 455), **mid)
     for i, (n, t) in enumerate((("Btn_New", "新的旅程"), ("Btn_Continue", "繼續旅程"), ("Btn_RpgBack", "返回"))):
         small_button(bp, n, "Stage", t, (960, 600 + 90 * i), size=(300, 64), font=30)
     seal(bp)
@@ -498,10 +540,10 @@ def build_title(d):
 def build_map(path, d, n):
     base = unreal.load_asset(RB.BASE).generated_class()
     bp = new_widget_bp(path, parent_class=base, replace=True)
-    layout(bp, d)
+    lamps = layout(bp, d)
     L.mark_modified(bp, True)
     compile_save(bp)
-    graphs(bp, d)
+    graphs(bp, d, lamps)
     data(bp, d, n)
     return bp
 

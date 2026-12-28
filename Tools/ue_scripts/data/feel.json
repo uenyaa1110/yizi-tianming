@@ -1,0 +1,63 @@
+{
+ "player": {
+  "tile": [
+   0.107,
+   0.0212,
+   0.0176,
+   0.96
+  ],
+  "text": [
+   1.0,
+   0.9823,
+   0.9301,
+   1.0
+  ],
+  "halo_color": [
+   0.7454,
+   0.8228,
+   0.9387,
+   0.56
+  ],
+  "halo_size": 168,
+  "marker_size": 36,
+  "marker_gap": 6,
+  "bob_px": 3,
+  "bob_period": 1.8
+ },
+ "lamp": {
+  "color": [
+   1.0,
+   0.5906,
+   0.1329,
+   1.0
+  ],
+  "size": 260,
+  "idle_opacity": 0.22,
+  "near_opacity": 0.58,
+  "near_radius": 100,
+  "far_radius": 260,
+  "char_scale": 1.18,
+  "fade_speed": 6.0
+ },
+ "hand": {
+  "x": 396,
+  "y": 842,
+  "size": 132,
+  "font": 62,
+  "text": [
+   1.0,
+   0.9387,
+   0.7913,
+   1.0
+  ],
+  "label": "選中的字",
+  "label_x": 336,
+  "label_y": 908,
+  "label_font": 22,
+  "empty_opacity": 0.38
+ },
+ "move": {
+  "step_seconds": 0.12,
+  "first_repeat_seconds": 0.18
+ }
+}

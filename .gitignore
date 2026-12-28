@@ -32,3 +32,9 @@ SourceArt/Audio/bgm_*.wav
 Tools/collab/outbox/art/
 Tools/collab/outbox/art2/
 Tools/collab/outbox/*.png
+
+# Screenshots that were only sent around for reviews
+Tools/collab/review_*/*.png
+Tools/collab/review_*/*.jpg
+Tools/collab/outbox/*.jpg
+Tools/collab/outbox/art4/imp/
